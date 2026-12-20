@@ -1,0 +1,15 @@
+.env
+secrets/
+*.session
+*.session-journal
+*.pem
+.venv/
+workspace/
+logs/
+__pycache__/
+.server_host
+.server_key
+.live_server_ok
+*.key
+*.bak
+.DS_Store

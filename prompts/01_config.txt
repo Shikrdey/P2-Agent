@@ -1,0 +1,138 @@
+YOUR TASK: write parts/01_config.py  (settings, logging, secrets list, Telegram client, shared state)
+
+This is the first part. Nothing exists yet. Write these, in this order.
+
+1. Imports (exactly these at the top):
+   import asyncio, datetime as dt, json, logging, os, re, sys, time, traceback   (one per line is fine)
+   from dotenv import load_dotenv
+   from telethon import TelegramClient, events, utils
+   from telethon.tl.functions.channels import CreateChannelRequest
+   from telethon.tl.custom import Message
+
+2. Paths and .env:
+   ROOT = os.path.dirname(os.path.abspath(__file__))
+   load_dotenv(os.path.join(ROOT, ".env"))
+   SECRETS = os.path.join(ROOT, "secrets")
+   ENV_FILE = os.path.join(ROOT, ".env")
+   WORK = os.path.join(ROOT, "workspace")
+   LOGS = os.path.join(ROOT, "logs")
+   os.makedirs(SECRETS, mode=0o700, exist_ok=True)
+   os.makedirs(WORK, exist_ok=True)
+   os.makedirs(os.path.join(LOGS, "tasks"), exist_ok=True)
+
+3. Which LLM (the user writes LLM_CHAIN in .env, e.g. "claude-sdk,gemini" or "gemini,openrouter,groq"):
+   E = os.environ.get
+   LLM_CHAIN_NAMES = [x.strip().lower() for x in (E("LLM_CHAIN") or "").split(",") if x.strip()]
+   USE_SDK = bool(LLM_CHAIN_NAMES) and LLM_CHAIN_NAMES[0] in ("claude-sdk", "claude")
+   If USE_SDK is True:
+       from claude_agent_sdk import (AssistantMessage, ClaudeAgentOptions, ClaudeSDKClient, HookMatcher,
+                                     ResultMessage, TextBlock, ToolUseBlock, create_sdk_mcp_server, tool)
+   else:
+       from kit.compat import tool
+   In BOTH cases also:
+       from kit.llm import LLMChain, run_tool_loop, basic_tools, is_provider_error, AllProvidersFailed, p2_nudge
+   LLM_ENV = {k: v for k, v in os.environ.items()
+              if k.startswith("LLM_") or k.endswith(("_API_KEY", "_MODEL", "_BASE_URL"))}
+   (a private copy of the LLM settings; used later to build the LLM chain after the keys leave os.environ)
+
+4. Settings (exact names, env var names and defaults):
+   BOT_USERNAME = E("BOT_USERNAME", "tdsiitmbot").lstrip("@")
+   P2_GROUP_RAW = E("P2_GROUP", "").strip()      # the owner's P2 group: its exact Telegram name, or its numeric id
+   STATUS_CHAT_RAW = E("STATUS_CHAT", "").strip()
+   STATUS_TITLE = "🤖 TDS P2 Agent"
+   MODEL = E("CLAUDE_MODEL", "claude-sonnet-5-5") if USE_SDK else (E("LLM_CHAIN") or "auto")
+   FALLBACK_MODEL = E("FALLBACK_MODEL") or None
+   MAX_TURNS = int(E("MAX_TURNS", "80"))
+   TASK_TIMEOUT = int(E("TASK_TIMEOUT_MIN", "25")) * 60
+   APPROVAL_TIMEOUT = int(E("APPROVAL_TIMEOUT_MIN", "10")) * 60
+   SANDBOX = E("SANDBOX", "1") == "1"
+   STOP_AT_RAW = E("STOP_AT", "").strip()
+
+5. Logging:
+   logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s",
+                       handlers=[logging.StreamHandler(sys.stdout)])
+   logging.getLogger("telethon").setLevel(logging.WARNING)
+   log = logging.getLogger("agent")
+   TRAIL = os.path.join(LOGS, "trail.log")
+
+   def trail(kind: str, text: str = ""):
+       - line = " ".join(str(text).split())   (collapses all whitespace and newlines)
+       - if len(line) > 220: line = line[:217] + "..."
+       - append ONE line to TRAIL (open with "a"):
+         f"{dt.datetime.now():%Y-%m-%d %H:%M:%S}  {kind:<12} {line}\n"
+         (two spaces after the time, kind padded to 12 characters)
+
+6. Secrets:
+   GITHUB_TOKEN = E("GITHUB_TOKEN", "").strip()
+   SECRET_VALUES = every value of these env vars that is longer than 8 characters:
+       TG_API_HASH, CLAUDE_CODE_OAUTH_TOKEN, ANTHROPIC_API_KEY, GEMINI_API_KEY, OPENROUTER_API_KEY, GROQ_API_KEY,
+       NVIDIA_API_KEY, DEEPSEEK_API_KEY, OPENAI_API_KEY, CUSTOM_API_KEY, and GITHUB_TOKEN.
+       It must be a plain list (tests append to it).
+   BLOCKED_PATTERNS = [   # regexes; any match in a tool input = denied outright
+       re.escape(SECRETS), r"\bsecrets/", r"\.session\b", re.escape(ENV_FILE), r"(^|[\s/'\"])\.env\b",
+       r"\bprintenv\b", r"(^|[\s;|&(])env(\s|$|;|\|)", r"/proc/[^\s]*/environ", r"\bset\s*\|",
+       r"OAUTH_TOKEN", r"_API_KEY", r"TG_API_HASH", r"\.claude/\.credentials", r"\.credentials\.json",
+       r"\bgh\s+auth\b", r"hosts\.yml", r"\.git-credentials", r"\.netrc\b", r"GH_TOKEN|GITHUB_TOKEN",
+       r"git\s+credential", r"/mnt/[a-z]/",
+   ]
+   CREDENTIAL_PATHS = [os.path.expanduser(p) for p in ("~/.claude", "~/.claude.json", "~/.ssh", "~/.config/gh",
+       "~/.git-credentials", "~/.netrc", "~/.npmrc", "~/.pypirc", "~/.aws", "~/.docker", "~/.config/gcloud",
+       "~/.kube", "~/.gnupg", "~/.azure")] + ["/mnt"]
+   PROTECTED = [os.path.realpath(p) for p in [SECRETS, ENV_FILE] + CREDENTIAL_PATHS]
+
+   def touches_protected(path) -> bool:
+       - if path is not a non-empty str: return False
+       - real = os.path.realpath(os.path.expanduser(path)); if that raises, return True
+       - return True if real == p or real.startswith(p + os.sep) for any p in PROTECTED, else False
+       (realpath follows symlinks, so a symlink pointing into secrets/ is caught)
+
+   def leaks_secret(text: str) -> bool:  True if any item of SECRET_VALUES occurs in text.
+   def ok(text: str) -> dict:  return {"content": [{"type": "text", "text": text}]}
+
+7. Telegram client:
+   if E("AGENT_TEST") == "1":   (tests: never open the real login)
+       from telethon.sessions import MemorySession
+       client = TelegramClient(MemorySession(), int(E("TG_API_ID", "0") or 0), E("TG_API_HASH", "") or "x")
+   else:
+       client = TelegramClient(os.path.join(SECRETS, "tg"), int(E("TG_API_ID", "0") or 0), E("TG_API_HASH", ""))
+   Then remove secrets from os.environ so a shell started by the LLM can never see them:
+   - os.environ.pop(k, None) for k in "TG_API_ID", "TG_API_HASH", "TG_PHONE", "GITHUB_TOKEN", "GH_TOKEN"
+   - pop every key that starts with "CLAUDE_CODE_MESSAGING_"
+   - if USE_SDK is False: also pop every key that ends with "_API_KEY"
+     (if USE_SDK is True keep CLAUDE_CODE_OAUTH_TOKEN and ANTHROPIC_API_KEY: the Claude SDK needs them)
+
+8. Shared state (exact names and initial values):
+   bot_entity = None
+   group_entity = None
+   status_entity = "me"
+   me = None
+   inbox: asyncio.Queue = asyncio.Queue()
+   state = {"paused": False, "busy": False, "current": None, "done": 0, "job": None}
+   current_task_dir = {"path": WORK}
+
+9. async def describe(msg, task_dir=None) -> str   (turns a Telegram message into text for the LLM)
+   - sender = await msg.get_sender(); who = "@" + sender.username if it has a username, else
+     utils.get_display_name(sender) (wrap in try/except; fall back to str(msg.sender_id))
+   - where = "P2 group" if in_p2_group(msg) else "bot DM"
+   - when = msg.date.astimezone().strftime("%Y-%m-%d %H:%M:%S")
+   - parts = [f"[{where} | msg_id={msg.id} | {when} | from {who}{' | edited' if msg.edit_date else ''}]"]
+   - if msg.reply_to_msg_id: add f"(reply to msg_id={msg.reply_to_msg_id})"
+   - if msg.text: add msg.text
+   - if msg.media and task_dir: path = await msg.download_media(file=task_dir + "/");
+       if path: add f"[attachment saved to: {path}]"; on exception add f"[attachment could not be downloaded: {e}]"
+     elif msg.media: add "[has attachment]"
+   - if msg.buttons: rows = [" | ".join(b.text for b in row) for row in msg.buttons];
+       add "[inline buttons: " + " / ".join(rows) + "]"
+   - return "\n".join(parts)
+   Use getattr(msg, "edit_date", None), getattr(msg, "media", None), getattr(msg, "buttons", None),
+   getattr(msg, "reply_to_msg_id", None) so test fakes without those attributes still work.
+
+10. def in_p2_group(msg) -> bool:   (is this message from the owner's P2 group?)
+   - if group_entity is None: return False
+   - try: peer = utils.get_peer_id(group_entity)     (the "-100…" form, which is what msg.chat_id uses)
+     except Exception: peer = None                   (test fakes are not real Telegram objects)
+   - return msg.chat_id in (group_entity.id, peer)
+   NOTE: comparing msg.chat_id with group_entity.id alone is WRONG for supergroups (chat_id is -100<id>):
+   group messages would be labelled "bot DM".
+
+CHECK: the student runs  python scripts/check.py 1

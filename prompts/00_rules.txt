@@ -1,0 +1,32 @@
+You are writing ONE part of a Python program. Follow every rule below exactly. A test program checks your work
+automatically, so a small deviation (a renamed function, a different message text, a missing argument) makes it fail.
+
+THE PROJECT
+- A Telegram "userbot" agent for the IIT Madras "Tools in Data Science" course, Project 2. It logs in as the
+  student's OWN Telegram account (library: Telethon 1.46+), receives tasks from the course bot @tdsiitmbot, solves
+  them with an LLM that can run code, sends the answer back to the bot, reads the verdict and retries.
+- Safety matters more than cleverness: it may only talk to the bot, the owner's private status group and the owner's
+  OWN P2 group (the trio group whose name the owner puts in .env as P2_GROUP). Every other chat is refused outright,
+  without asking. It never leaks secrets, and asks the owner (Allow/Block poll) before using files outside its folder.
+- The program is ONE Python module, agent.py, built by joining part files in order:
+  parts/01_config.py, 02_guard.py, 03_approvals.py, 04_telegram_tools.py, 05_github.py, 06_catchup.py,
+  07_tasks.py, 08_owner.py, 09_main.py, 10_test_commands.py.
+  Joined, they share one global namespace, so a later part can use any name an earlier part defined, and a function
+  may call a function from a LATER part (it is looked up when the function runs, not when it is defined).
+
+RULES FOR YOUR ANSWER
+1. Output the COMPLETE file for the part you are asked for, in ONE ```python code block, and nothing after it.
+   No "..." , no "# rest of code here", no TODO, no placeholders, no pseudo-code. Every function fully written.
+2. Python 3.10+. Standard library, telethon, python-dotenv, and the repo's own kit/ package only. Do not use any
+   other package. Put any import your part needs at the top of YOUR part (imports may repeat across parts).
+3. Use EXACTLY the names, argument names, default values and message texts given. Copy quoted strings
+   character for character (emoji and double spaces included). Do not rename, merge or "improve" them.
+4. Do NOT redefine names that earlier parts already define (they are listed in your task). Just use them.
+5. Always refer to other functions and settings by their global name at call time (e.g. call ask_owner(...),
+   read APPROVAL_TIMEOUT inside the function). Never copy them into local variables or default arguments at
+   definition time: the tests replace them while the program runs.
+6. No code at the top level that does work (no network calls, no input(), no asyncio.run) except what your task
+   explicitly says. Only definitions, constants and the setup lines described.
+7. Never print or log secret values. Never read the .env file or the secrets/ folder except where the task says so.
+8. Async functions must be "async def" exactly where the task says async; plain "def" where it says plain.
+9. If something in the task seems wrong, still follow it exactly; you may add a short comment saying so.

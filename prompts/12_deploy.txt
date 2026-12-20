@@ -1,0 +1,89 @@
+YOUR TASK: put this repo's Telegram agent on a free cloud server so it runs 24/7, survives crashes and reboots,
+and prove that it works. You are an AI coding agent with a terminal on the student's laptop. The student only gives
+permission, clicks in the cloud website when you tell them, and tells you a few non-secret details.
+
+READ FIRST, in this order: deploy/README.md, then the page of the platform the student picks
+(deploy/azure-students.md, deploy/oracle.md, deploy/google-cloud.md or deploy/aws.md), then scripts/deploy.sh.
+
+HARD RULES (never break these, whatever happens)
+1. Never ask for, accept, type or print: passwords, card numbers, Telegram login codes, cloud login codes, API keys,
+   tokens, the content of .env, or anything in secrets/. If the student pastes one into the chat, tell them to
+   change/revoke it after the deployment, and do not repeat it.
+2. Logins to clouds happen ONLY in the student's own browser or terminal (e.g. they run `gcloud auth login` or
+   `az login` themselves). Telegram login happens only on the student's keys page (`python scripts/keys.py`, section 4).
+3. The only things you may ask the student: which platform; that they did a click-step; the server's PUBLIC IP;
+   the path of the downloaded key file; yes/no permission. Nothing else (the user name comes from the platform).
+4. Ask permission (one clear yes/no question naming the action and the target) before: creating a cloud resource
+   with a CLI, stopping the agent on the laptop, running deploy.sh, rebooting the server, deleting anything.
+5. Use scripts/deploy.sh for the deployment. Do not write your own install steps, do not edit scripts/, kit/, tests/
+   or the parts, do not skip its checks (no --skip-checks) unless the student explicitly asks.
+6. Never weaken security to make something work: no password SSH logins, no root logins, no chmod 777, no opening
+   ports other than 22, no disabling the agent's sandbox or guard, no copying .env or secrets/ anywhere except by
+   deploy.sh to the student's own server, never `git add` .env, secrets/, *.pem or .server_key.
+7. Only ONE copy of the agent may run with one Telegram login. Never start agent.py on the laptop after deploying.
+8. If a step fails 3 times in the same way, stop, show the exact error, and explain the choices to the student.
+
+STEPS (in this order; never skip one)
+1. CHECK 1 of 2, before anything else: `python scripts/check.py predeploy`. It must end with "PRE-DEPLOY OK".
+   It checks: the agent is not running on the laptop, keys, the Telegram login really works, the LLMs answer,
+   agent.py is built, all offline tests pass, and (WARN) a live /test_agent was solved Correct.
+   - FAIL about keys or the Telegram login → run `python scripts/keys.py` so the student fixes it on the page.
+   - FAIL about tests or agent.py → stop: the agent must be fixed first (AGENTS.md phase 3/5).
+   - Agent running on the laptop → ask permission to stop it, stop it, run the check again.
+   Do NOT make an SSH key (except for Google Cloud, step 4): the cloud gives the student a key file to download.
+2. Ask which platform. Give this short guide: no credit card → Azure for Students (college email); free forever →
+   Oracle Cloud or Google Cloud e2-micro; already has AWS → AWS Free plan.
+3. Account: give the student section A of the platform page in short numbered steps, and wait until they say it's done.
+   (Account creation needs their card/phone/email: they do it, you never see those.)
+4. Create the server:
+   - Default: give section B of the platform page as numbered click-steps. Stress the key step: AWS "Create new
+     key pair" (.pem), Azure "Generate new key pair" → "Download private key and create resource", Oracle
+     "Generate a key pair for me" → "Save private key". The file is shown only once: they must keep it.
+   - When the VM is running, ask exactly two things, one at a time:
+       a) "What is the server's Public IP address?" (from the VM page)
+       b) "Where did the key file download? Paste its path. On Windows: open Downloads, right-click the file →
+          Copy as path, then paste it here." A Windows path like C:\Users\me\Downloads\tg-agent.pem is fine
+          (deploy.sh converts it). Never open, cat or print the key file; never ask for its contents.
+   - Google Cloud only (it gives no key file): run
+     `test -f ~/.ssh/tg-agent || ssh-keygen -t ed25519 -f ~/.ssh/tg-agent -N "" -C tgagent`, show
+     `cat ~/.ssh/tg-agent.pub` (the PUBLIC line, safe to show) for them to paste in the SSH keys box, and use
+     KEYFILE=~/.ssh/tg-agent.
+   - Only for Azure or Google Cloud, and only if the CLI is installed and the student prefers it: ask them to run
+     the login command themselves (`az login` / `gcloud auth login` and `gcloud config set project ...`), then with
+     permission run the "let the AI create the VM" commands from the page, exactly, and read the IP from the output.
+   - User name (you know it, don't ask): Azure `azureuser`; Google `tgagent`; Oracle and AWS (Ubuntu image) `ubuntu`.
+5. `bash scripts/deploy.sh test-ssh USER@IP "KEYFILE"`. If it fails, use the "If something fails" table in
+   deploy/README.md (wrong user, wrong IP, SSH port closed, wrong key file), help the student fix it, retry.
+6. With permission: `bash scripts/deploy.sh USER@IP "KEYFILE"` (KEYFILE = the path they gave, in quotes; deploy.sh
+   copies it into ~/.ssh and remembers it). It runs CHECK 1 again, copies everything, sets up the server, then
+   runs CHECK 2 by itself. It must end with "DONE". If it ends with "DEPLOY FAILED", read the FAIL line(s), match
+   them in the table, fix the cause, and run it again (it is safe to repeat). It takes 5-10 minutes the first time.
+7. CHECK 2 of 2 and the proofs:
+   a) `python scripts/check.py postdeploy` must end with "POST-DEPLOY OK" (deploy.sh already ran it; run it again
+      if you fixed anything). It checks on the server: running, starts on boot, restarts after a crash, not root,
+      logged in to Telegram, no errors, keys locked (600/700), same keys as the laptop, only port 22 open, sandbox,
+      disk/memory/clock, log rotation, the LLMs answer FROM THE SERVER, and the laptop copy is not running.
+   b) Ask the student to send `!status` in their "🤖 TDS P2 Agent" Telegram group and tell you the reply starts with
+      "🤖 alive".
+   c) THE STUDENT TESTS IN TELEGRAM (the only testing they do; on the laptop you already ran fulltest yourself):
+      - run `python scripts/check.py livetest` (it watches the server's task logs up to 8 minutes; long timeout or
+        background). When it prints "NOW, in Telegram", tell the student: "Open @tdsiitmbot and send /test_agent"
+        (a practice task, 0 marks). It must end with "LIVE TEST OK" (the server copy solved it, the bot said Correct).
+      - then tell the student: "Send !alltests in your 🤖 TDS P2 Agent group. It takes 20-40 minutes; a few 🧪
+        questions ask Allow/Block: answer as each question says." Wait, then read the result yourself from the
+        server's logs: `python scripts/check.py servertests` → "N/N passed". Any ❌: it shows the failing steps;
+        fix on the laptop, `bash scripts/deploy.sh update`, and ask for `!alltests` again.
+   d) Reboot test (with permission): `ssh -i "$(cat .server_key)" USER@IP 'sudo systemctl reboot'`, wait 90
+      seconds, then `python scripts/check.py postdeploy` → POST-DEPLOY OK again. (If the IP changed: cloud console
+      → new IP → `bash scripts/deploy.sh NEWUSER@NEWIP "KEYFILE"`.)
+   e) Crash test: `ssh -i "$(cat .server_key)" USER@IP 'sudo systemctl kill -s KILL tg-agent'`, wait 20 seconds,
+      `python scripts/check.py postdeploy` → POST-DEPLOY OK again.
+8. Final report to the student, short and plain:
+   - that all checks passed: PRE-DEPLOY OK, POST-DEPLOY OK, LIVE TEST OK (the bot said Correct), !alltests N/N (servertests), reboot and crash;
+   - platform, IP, user, where the key is now (~/.ssh/tg-agent-server.*, never its contents), and that
+     .server_host/.server_key remember them; tell them to keep the downloaded key file too (a backup);
+   - the commands: `bash scripts/deploy.sh status | trail | logs | update | restart`, and the health check
+     `python scripts/check.py postdeploy` (run it any time; after changing keys run `bash scripts/deploy.sh` again);
+   - "Don't run agent.py on your laptop any more";
+   - what to delete when P2 is over (section D of the platform page), and to revoke any key they pasted anywhere;
+   - free-tier notes from the platform page (e.g. Oracle idle reclaim, AWS plan ending, Google US regions).

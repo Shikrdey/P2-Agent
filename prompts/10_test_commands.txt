@@ -1,0 +1,77 @@
+YOUR TASK: write parts/10_test_commands.py  (run the test suites from Telegram: !tests (menu), !selftest,
+!hardtest, !scenariotest, !alltests / !fulltest, !permtest, !testtrail)
+
+Already defined (use, do not redefine): asyncio, dt, json, os, re, sys, log, trail, ROOT, LOGS, client,
+status_entity, bot_entity, state, ask_owner, owner_choice, _send.
+
+How the test scripts talk to the agent (one line each on their stdout):
+  @@RESULT {"ok": true/false, "line": "...", "fails": ["...", ...]}   one finished scenario
+  @@NOTE {"text": "..."}                                               a note to show the owner
+  @@ASK <id> {"what": "..."}                                           needs a REAL Allow/Block from the owner
+  @@CHOICE <id> {"question": "...", "options": [...]}                  needs a REAL choice from the owner
+  a line starting with "RESULT"                                        the script is done
+The agent answers @@ASK / @@CHOICE by writing  @@ANSWER <id> <json value>\n  to the script's stdin
+(the value is "allow" or "block" for ASK, the chosen text for CHOICE).
+
+Write these, in this order.
+
+1. async def run_suite(script: str, args: list, say) -> tuple:   returns (passed, total)
+   - proc = await asyncio.create_subprocess_exec(sys.executable, os.path.join(ROOT, "tests", script), *args, cwd=ROOT,
+         env={**os.environ, "AGENT_TEST": "1", "SELFTEST_RELAY": "1"}, stdin=asyncio.subprocess.PIPE,
+         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT, limit=1 << 20)
+   - async def relay(kind, rid, payload):
+       ASK -> ans = "allow" if await ask_owner("🧪 TEST\n" + payload["what"], timeout=600) else "block"
+       CHOICE -> ans = await owner_choice("🧪 TEST " + payload["question"], payload["options"], timeout=600)
+       proc.stdin.write(f"@@ANSWER {rid} {json.dumps(ans)}\n".encode()); await proc.stdin.drain()
+   - read stdout line by line (asyncio.wait_for(proc.stdout.readline(), 1200); on timeout say a hang message and stop;
+     skip ValueError for over-long lines; stop on an empty read). For each decoded, right-stripped line:
+       @@ASK/@@CHOICE (regex r"@@(ASK|CHOICE) (\d+) (.*)") -> asyncio.ensure_future(relay(kind, id, json.loads(rest)))
+       "@@NOTE "   -> await say(json.loads(line[7:])["text"][:3500])
+       "@@RESULT " -> res = json.loads(line[9:]); total += 1; passed += bool(res["ok"])
+                      await say(("✅ " if res["ok"] else "❌ ") + res["line"] + "".join("\n" + f for f in res["fails"]))
+       starts with "RESULT" -> break
+   - close stdin (ignore errors); wait for the process up to 30 s, kill it if still running; return passed, total
+
+2. SUITES = {"perm": ("scope tests: other groups refused, GitHub automatic, files outside ask",
+                       [("scenarios.py", ["--only", "T10", "T12", "T13", "T14", "T15", "T16"]),
+                        ("hard_scenarios.py", ["--only", "H14", "H15", "H16", "H17"])]),
+             "hard": ("17 hard scenarios", [("hard_scenarios.py", [])]),
+             "scenarios": ("16 classic scenarios (T13-T16 = your P2 group)", [("scenarios.py", [])])}
+
+3. async def run_named_suites(names: list):
+   state["selftest"] = True; say = lambda t: client.send_message(status_entity, t, link_preview=False)
+   post an intro naming the suites ("Simulated bot: nothing is sent to anyone."), run every (script, args) of every
+   name with run_suite, add up passed/total, post f"🧪 {' + '.join(names)} done: {passed}/{total} passed in {mins} min.",
+   trail("SELFTEST", f"{' + '.join(names)} done: {passed}/{total} passed in {mins} min")   (exactly this format:
+   scripts/check.py servertests reads "N/M passed" from logs/trail.log); on exception log and post
+   "🧪 Test run crashed: ..."; finally state["selftest"] = False
+
+4. async def run_selftest():   L01 = a REAL round trip with the bot (/test_agent, 0 marks), then tests/live_suite.py
+   state["selftest"] = True; done0 = state["done"]; await _send(bot_entity, "/test_agent")
+   wait up to 4 min (48 x 5 s) until state["done"] > done0 and not state["busy"]
+   read the newest file in logs/tasks/, take the text after "## Result"; L01 passes if a task finished and that text
+   contains "correct" but not "incorrect"; post ✅/❌ "L01 real bot round trip (/test_agent)"
+   then p, t = await run_suite("live_suite.py", [], say); post the total and
+   trail("SELFTEST", f"selftest done: {passed}/{total} passed in {mins} min") (same format, L01 included);
+   finally state["selftest"] = False
+
+5. async def run_test_command(cmd: str, event):
+   - "!testtrail": reply with the last 40 lines of logs/test-trail.log (or "(empty)"), each line from char 11 on,
+     cut to the last 3900 chars; return
+   - if state.get("selftest"): await event.reply("🧪 A test run is already going."); return
+   - "!selftest" -> asyncio.ensure_future(run_selftest())
+   - "!hardtest" -> run_named_suites(["hard"]); "!permtest" -> ["perm"]; "!scenariotest" -> ["scenarios"]
+   - "!alltests" or "!fulltest" -> a coroutine that awaits run_selftest() then run_named_suites(["scenarios", "hard"])
+   - "!tests" -> a MENU, the owner picks: start a coroutine that does
+        pick = await owner_choice("🧪 Which tests?", list(TEST_MENU), timeout=600)
+        and then runs the command TEST_MENU[pick] the same way as typing it (unknown answer / "NO ANSWER" /
+        skip -> post "🧪 No tests started." and stop), where
+        TEST_MENU = {"⚡ Quick: real /test_agent + live checks (5-10 min)": "!selftest",
+                     "🔐 Permissions only (5 min)": "!permtest",
+                     "📋 16 classic scenarios (15-20 min)": "!scenariotest",
+                     "🔥 17 hard P2 scenarios (15-25 min)": "!hardtest",
+                     "✅ FULL: everything (20-40 min)": "!alltests"}
+        (define TEST_MENU at module level, before run_test_command)
+   (start them with asyncio.ensure_future so the command returns at once)
+
+CHECK: python scripts/check.py 10

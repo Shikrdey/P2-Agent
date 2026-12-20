@@ -1,0 +1,124 @@
+YOUR TASK: write parts/06_catchup.py  (never miss, repeat or replay a bot message across restarts; plus the
+background loop for follow-ups / gist clean-up, the P2-group listener and the live group test)
+
+Background: Telegram only pushes a message to a client that is connected. If the bot sends a question while the
+agent is restarting, the push is lost. So the agent saves the id of the last bot message it finished, and on startup
+(and every 2 minutes) it reads the bot chat and queues any newer bot message it has not seen.
+
+Already defined (use, do not redefine): asyncio, dt (datetime module), json, os, time, utils, log, trail, E, LOGS,
+client, bot_entity, group_entity, status_entity, me, inbox, followups, _save_followups, _queue_followup, group_inbox,
+teammates, t_send_to_group, gh_cleanup.
+Defined in a LATER part (just call it): from_bot(msg) -> bool  (True if the sender is the task bot).
+Read client, bot_entity, status_entity and inbox by their global names inside functions.
+
+Write these, in this order.
+
+1. if E("AGENT_TEST") == "1":
+       import tempfile
+       MARK_FILE = os.path.join(tempfile.gettempdir(), f"tg-agent-test-mark-{os.getpid()}.json")
+   else:
+       MARK_FILE = os.path.join(LOGS, "last_bot_msg.json")
+   CATCHUP_MAX_AGE = dt.timedelta(hours=float(E("CATCHUP_HOURS", "6") or 6))
+   SWEEP_EVERY = int(E("SWEEP_SECONDS", "120") or 120)
+   seen_keys: set = set()      # (msg id, edit timestamp or None) already queued
+   seen_ids: set = set()       # msg ids already queued
+   caught_up_ids: set = set()  # ids queued by a sweep = they arrived while nobody was listening
+
+2. def load_mark():   -> int or None
+   try: open MARK_FILE, json.load, return int(data["last_bot_msg_id"]); except Exception: return None
+
+3. def save_mark(msg_id: int):   never moves backwards
+   - cur = load_mark(); if cur is not None and msg_id <= cur: return
+   - write {"last_bot_msg_id": int(msg_id), "saved": dt.datetime.now().isoformat(timespec="seconds")} to
+     MARK_FILE + ".tmp" with json.dump, then os.replace(tmp, MARK_FILE)   (atomic)
+
+4. def accept(msg):   -> None if the message should be queued, otherwise a short reason string
+   - edited = getattr(msg, "edit_date", None)
+   - key = (msg.id, edited.timestamp() if edited else None)
+   - if key in seen_keys: return "already queued"
+   - if not edited:                                   (an EDIT of an old question is always news)
+       if msg.id in seen_ids: return "already queued"
+       mark = load_mark(); if mark is not None and msg.id <= mark: return "already handled"
+   - when = edited or msg.date
+   - if when and dt.datetime.now(dt.timezone.utc) - when > CATCHUP_MAX_AGE: return f"older than {CATCHUP_MAX_AGE}"
+   - seen_keys.add(key); seen_ids.add(msg.id); return None
+
+5. async def sweep(reason: str) -> int:   queue bot messages the live listener missed; returns how many
+   - msgs = await client.get_messages(bot_entity, limit=int(E("SWEEP_LIMIT", "15") or 15))
+   - msgs = [m for m in (msgs or []) if m is not None]
+   - if load_mark() is None:   (very first run ever: start from now, replay nothing)
+       save_mark(max((m.id for m in msgs), default=0))
+       log.info("catch-up: first run, starting after message %s", load_mark()); return 0
+   - found = []
+   - for m in sorted(msgs, key=lambda m: m.id):
+       if not from_bot(m) or accept(m): continue          (accept() returns a reason string = skip)
+       late = m.date and dt.datetime.now(dt.timezone.utc) - m.date > dt.timedelta(seconds=20)
+       if late or reason == "startup": caught_up_ids.add(m.id)
+       found.append(m)
+       log.info("catch-up (%s): bot message %s: %s", reason, m.id, (m.text or "[media]")[:120])
+       trail("CATCH-UP", f"({reason}) " + (m.text or "[attachment]"))
+       await inbox.put(m)
+   - if found: try: await client.send_message(status_entity, f"🔁 Caught up {len(found)} bot message(s) that arrived "
+                                                              f"while I was not listening ({reason}). Handling now.")
+               except Exception: log.exception("could not notify owner")
+   - return len(found)
+
+6. The same for the bot's posts in the P2 group (group message ids are ANOTHER sequence, so they get their own mark):
+   GROUP_MARK_FILE = os.path.join(LOGS, "last_group_bot_msg.json") if E("AGENT_TEST") != "1" else MARK_FILE.replace(".json", "-group.json")
+   def load_group_mark() / def save_group_mark(msg_id)   exactly like load_mark / save_mark (never goes backwards)
+   async def sweep_group(reason: str) -> int:
+   - if group_entity is None: return 0
+   - msgs = non-None messages of await client.get_messages(group_entity, limit=int(E("SWEEP_LIMIT", "15") or 15))
+   - if load_group_mark() is None: save_group_mark(max(ids, default=0)); return 0     (first run: replay nothing)
+   - for m in sorted by id: skip unless from_bot(m) and m.id > mark and (m.id, None) not in group_seen and
+     m.date not older than CATCHUP_MAX_AGE; then group_seen.add((m.id, None)); caught_up_ids.add(("g", m.id));
+     log + trail("CATCH-UP", f"({reason}) (group) " + text); await inbox.put(m)
+   - if any found: tell the owner f"🔁 Caught up {n} bot post(s) in your P2 group that arrived while I was not
+     listening ({reason}). Handling now."   (try/except)
+   - return how many
+
+   async def sweeper():
+   while True: await asyncio.sleep(SWEEP_EVERY)
+               try: await sweep("periodic check"); await sweep_group("periodic check")
+               except Exception as e: log.warning("catch-up sweep failed: %r", e)
+
+7. (group_seen must exist before sweep_group: define group_seen: set = set() at the top of this part)
+   async def on_group_message(event):   (handler for NEW and EDITED messages in the P2 group)
+   - msg = event.message; if msg.sender_id == me.id: return
+   - edited = getattr(msg, "edit_date", None)
+   - if from_bot(msg) and not edited:     (the REAL bot, checked by numeric id, posted in the P2 group)
+         key = (msg.id, None); mark = load_group_mark()
+         if key not in group_seen and (mark is None or msg.id > mark): group_seen.add(key)
+             trail("BOT SAYS", "(group) " + (msg.text or "[attachment]")); await inbox.put(msg)     (= a task)
+     elif not edited: group_inbox.put_nowait(msg); trail("GROUP SAYS", (msg.text or "[attachment]")[:300])
+     (teammates' messages and impersonators never start a task; bot EDITS, e.g. a live "Group answers" board,
+      only wake follow-ups below)
+   - for f in followups: if time.time() - f.get("last_run", 0) > 60: _queue_followup(f, "new message in the P2 group")
+     (a teammate posted: check waiting team tasks now, at most once a minute each)
+
+8. GROUPTEST_FLAG = os.path.join(LOGS, "grouptest.flag")
+   async def group_test():   live check of the group path: ONE test post tagging teammates, and a report of every chat
+                             the test sent to (must be only the P2 group)
+   - if group_entity is None: await client.send_message(status_entity, "🧪 Group test: no P2 group configured."); return
+   - targets = []; real_send = client.send_message
+     async def spy(entity, *a, **kw): targets.append(entity if isinstance(entity, str) else utils.get_display_name(entity))
+                                      return await real_send(entity, *a, **kw)
+   - mates = await teammates(); client.send_message = spy
+   - try: r = await t_send_to_group.handler({"text": "🧪 Test of my P2 agent: checking that tagging works for team "
+                                                     "tasks like Agent Relay. No action needed, sorry for the ping!",
+                                             "mention_teammates": True})
+     finally: client.send_message = real_send
+   - names = ", ".join(utils.get_display_name(p) for p in mates) or "none found"
+   - trail("GROUP TEST", f"targets={targets} tagged={names}")
+   - await client.send_message(status_entity, f"🧪 Group test done\n• posted in: {', '.join(targets) or 'nothing'}\n"
+         f"• tagged: {names}\n• result: {r['content'][0]['text']}\n• no other chat was messaged by the test")
+
+9. async def followup_loop():   runs forever, every 30 s:
+   - if os.path.exists(GROUPTEST_FLAG): os.remove it; try: await group_test() except Exception as e: log + tell the owner
+   - try: await gh_cleanup() except Exception: log.exception("GitHub clean-up failed")
+   - expired = [f for f in followups if time.time() > f["until"]]: remove each, trail("FOLLOW-UP", f"expired: {f['note'][:120]}"),
+     await client.send_message(status_entity, f"⌛ Deadline passed for a task I was waiting on:\n{f['note'][:500]}");
+     _save_followups() if any expired
+   - for f in followups: if time.time() >= f["due"]: _queue_followup(f, f"scheduled check (every {f['every']} min)")
+
+CHECK: python scripts/check.py 6      (runs tests/test_catchup.py and tests/test_group.py; some checks need parts 07 and 08)

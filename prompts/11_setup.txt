@@ -1,0 +1,34 @@
+YOUR TASK: write setup.py  (a separate script, NOT a part: the one-time Telegram login, run by the student in a
+real terminal)
+
+Rules: Python 3.10+, telethon and python-dotenv only. The student types every code themselves. Never print the API
+hash, the login code, the password or the session.
+
+What it does, in order:
+1. ROOT = folder of this file. Load .env from ROOT with python-dotenv (create an empty .env with mode 600 if missing).
+2. For TG_API_ID, TG_API_HASH, TG_PHONE: if the value is missing in .env, ask with input() and save it into .env
+   (replace or add the KEY=value line, keep all other lines, chmod 600). For TG_API_HASH use getpass.getpass so it is
+   not shown. Explain where to get them: "https://my.telegram.org -> API development tools".
+3. os.makedirs(ROOT/secrets, mode=0o700, exist_ok=True)
+4. client = TelegramClient(os.path.join(ROOT, "secrets", "tg"), int(api_id), api_hash)
+   await client.start(phone=phone)   (Telethon asks for the login code, and the 2FA password if any, in the terminal)
+5. me = await client.get_me(); print(f"Logged in as @{me.username or me.first_name}. Session saved in secrets/.")
+6. Ask the student to open Telegram and press START in @tdsiitmbot (BOT_USERNAME from .env, default tdsiitmbot), then
+   check it with await client.get_entity(...) and print "Bot found: @tdsiitmbot".
+7. The owner's P2 group (each student is in a DIFFERENT group, so never hard-code one):
+   - if P2_GROUP is already in .env, say "P2 group: <value>" and skip.
+   - else list the groups the account is in (async for d in client.iter_dialogs(limit=300) if d.is_group: print d.name)
+     and ask: "Type your P2 group's name exactly as shown above (e.g. TDS Trio 7), or press Enter to skip: "
+   - check the typed name equals one listed name (case-insensitive, exact, never partial). If yes, save
+     P2_GROUP=<numeric id from utils.get_peer_id(entity)> into .env and print f"P2 group set: {d.name}".
+     If not found, say so and ask again; Enter = skip ("No P2 group: team tasks will be skipped. Add P2_GROUP=<name>
+     to .env later.").
+   - explain in one line: "The agent may read and post ONLY in this group (plus the bot and your status group). It
+     never touches any other group."
+8. Print the next step: "Now run: python agent.py   (only ONE copy may run at a time)".
+9. Disconnect. Wrap it in async def main() and run with asyncio.run(main()) under if __name__ == "__main__".
+10. If the session already exists and is authorized, say so and skip the login.
+
+Also make sure .gitignore contains these lines (add any that are missing): .env  secrets/  logs/  workspace/  *.session
+
+CHECK: python scripts/check.py setup
