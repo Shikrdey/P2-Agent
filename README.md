@@ -1,6 +1,6 @@
 # TDS Project 2 agent: solves Telegram bot tasks while you sleep
 
-A Telegram agent for IIT Madras *Tools in Data Science*, Project 2. The bot `@tdsiitmbot` sends tasks at odd hours.
+A Telegram agent for *Tools in Data Science*, Project 2. The bot `@tdsiitmbot` sends tasks at odd hours.
 This agent runs 24/7 on a small cloud server, reads each task, solves it with an LLM and tools (shell, web, files,
 GitHub), replies to the bot, reads the verdict, retries if needed, and sends you a short summary.
 
